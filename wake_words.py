@@ -9,11 +9,13 @@ def listen_for_wake_word():
 
     try:
         text = recognizer.recognize_google(audio).lower()
+        print(f"Heard during wake word: {text}")
 
-        if "asus" in text:
+        if "hello" in text:
             print("Wake word detected")
             return True
-    except:
+    except Exception as e:
+        print(f"Wake word error: {e}")
         pass
 
     return False

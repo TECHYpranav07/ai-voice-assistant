@@ -12,5 +12,6 @@ def listen():
             print(f"You said: {text}")
             return text.lower()
         
-        except:
+        except Exception as e:
+            print(f"STT error: {e}")
             return ""

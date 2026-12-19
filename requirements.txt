@@ -12,8 +12,11 @@ PyAudio==0.2.14
 pydantic==2.12.5
 pydantic_core==2.41.5
 pypiwin32==223
+PyQt6==6.8.0
 pyttsx3==2.99
 pywin32==311
 SpeechRecognition==3.15.1
 typing-inspection==0.4.2
 typing_extensions==4.15.0
+requests==2.32.3
+

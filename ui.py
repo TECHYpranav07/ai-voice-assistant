@@ -1,24 +1,23 @@
 import sys
-import threading
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout,
-    QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame
+    QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QGraphicsDropShadowEffect
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QPropertyAnimation, QEasingCurve, QRect
-from PyQt6.QtGui import QFont, QColor, QPalette, QPainter, QPen, QBrush, QLinearGradient, QFontDatabase
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QRectF
+from PyQt6.QtGui import QFont, QColor, QPainter, QPen, QBrush, QLinearGradient, QRadialGradient, QPainterPath
 
-# ─── Import your existing modules ───────────────────────────────────────────
+# ─── Import existing modules ───────────────────────────────────────────
 from stt import listen
 from tts import speak
 from llm import ask_llm
-from utils import handle_command
+from command_router import route_command
 from wake_words import listen_for_wake_word
 
 
-# ─── Worker thread: runs the assistant loop ──────────────────────────────────
+# ─── Worker thread ──────────────────────────────────
 class AssistantWorker(QThread):
-    status_changed   = pyqtSignal(str)   # "idle" | "wake" | "listening" | "thinking" | "speaking"
-    transcript_ready = pyqtSignal(str, str)  # (role, text)  role = "user" | "jarvis"
+    status_changed   = pyqtSignal(str)   
+    transcript_ready = pyqtSignal(str, str)  
 
     def __init__(self):
         super().__init__()
@@ -29,21 +28,22 @@ class AssistantWorker(QThread):
 
     def run(self):
         self.status_changed.emit("wake")
-        self.transcript_ready.emit("system", "Say  \"Hey Jarvis\"  to begin…")
+        self.transcript_ready.emit("system", "Say  \"Hello\"  to begin…")
+
+        is_awake = False
 
         while self._running:
-            # ── Wait for wake word ──────────────────────────────────────────
-            self.status_changed.emit("wake")
-            if not listen_for_wake_word():
-                continue
+            if not is_awake:
+                self.status_changed.emit("wake")
+                if not listen_for_wake_word():
+                    continue
+                is_awake = True
+                self.transcript_ready.emit("jarvis", "I'm listening…")
 
             self.status_changed.emit("listening")
-            self.transcript_ready.emit("jarvis", "I'm listening…")
 
-            # ── Capture command ─────────────────────────────────────────────
             user_input = listen()
             if not user_input:
-                self.status_changed.emit("wake")
                 continue
 
             self.transcript_ready.emit("user", user_input)
@@ -54,10 +54,15 @@ class AssistantWorker(QThread):
                 speak("Goodbye!")
                 self._running = False
                 break
+                
+            if "sleep" in user_input or "stop listening" in user_input:
+                is_awake = False
+                self.transcript_ready.emit("jarvis", "Going to sleep. Say 'Hello' to wake me up.")
+                speak("Going to sleep.")
+                continue
 
-            # ── Handle command or ask LLM ───────────────────────────────────
             self.status_changed.emit("thinking")
-            cmd_response = handle_command(user_input)
+            cmd_response = route_command(user_input)
 
             if cmd_response:
                 response = cmd_response
@@ -71,23 +76,21 @@ class AssistantWorker(QThread):
         self.status_changed.emit("idle")
 
 
-# ─── Animated orb widget ─────────────────────────────────────────────────────
+# ─── Premium Animated orb widget ───────────────────────────────────────────────
 class OrbWidget(QWidget):
-    """A pulsing circle that changes colour with assistant state."""
-
     STATE_COLORS = {
-        "idle":      ("#1a1a2e", "#16213e"),
-        "wake":      ("#0f3460", "#533483"),
-        "listening": ("#00b4d8", "#0077b6"),
-        "thinking":  ("#f77f00", "#d62828"),
-        "speaking":  ("#06d6a0", "#028090"),
+        "idle":      ("#1e1e2f", "#11111a", "#0a0a0f"),
+        "wake":      ("#2b5876", "#4e4376", "#1a1a2e"),
+        "listening": ("#00f2fe", "#4facfe", "#002244"),
+        "thinking":  ("#f6d365", "#fda085", "#331100"),
+        "speaking":  ("#43e97b", "#38f9d7", "#003311"),
     }
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(180, 180)
+        self.setFixedSize(220, 220)
         self._state   = "idle"
-        self._radius  = 70
+        self._radius  = 60
         self._pulse   = 0.0
         self._dir     = 1
 
@@ -100,10 +103,10 @@ class OrbWidget(QWidget):
         self.update()
 
     def _animate(self):
-        speed = {"idle": 0.3, "wake": 0.5, "listening": 1.5,
-                 "thinking": 2.0, "speaking": 1.2}.get(self._state, 0.5)
+        speed = {"idle": 0.2, "wake": 0.4, "listening": 1.2,
+                 "thinking": 2.5, "speaking": 1.0}.get(self._state, 0.5)
         self._pulse += speed * self._dir
-        if self._pulse >= 12 or self._pulse <= 0:
+        if self._pulse >= 18 or self._pulse <= 0:
             self._dir *= -1
         self.update()
 
@@ -111,37 +114,39 @@ class OrbWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        c1, c2 = self.STATE_COLORS.get(self._state, ("#1a1a2e", "#16213e"))
+        c1, c2, c3 = self.STATE_COLORS.get(self._state, self.STATE_COLORS["idle"])
         cx, cy = self.width() // 2, self.height() // 2
-        r       = int(self._radius + self._pulse)
+        r = int(self._radius + self._pulse)
 
-        # Glow ring
-        glow_pen = QPen(QColor(c2), 3)
-        glow_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(glow_pen)
-        for i in range(3, 0, -1):
-            alpha = int(60 / i)
+        # Draw outer subtle glow rings
+        for i in range(4, 0, -1):
+            alpha = int(40 / i)
             c = QColor(c2)
             c.setAlpha(alpha)
             painter.setPen(QPen(c, i * 4))
-            painter.drawEllipse(cx - r - i * 6, cy - r - i * 6,
-                                (r + i * 6) * 2, (r + i * 6) * 2)
+            painter.drawEllipse(cx - r - i * 8, cy - r - i * 8,
+                                (r + i * 8) * 2, (r + i * 8) * 2)
 
-        # Gradient fill
-        grad = QLinearGradient(cx - r, cy - r, cx + r, cy + r)
+        # Draw radial gradient core
+        grad = QRadialGradient(cx, cy, r)
         grad.setColorAt(0, QColor(c1))
-        grad.setColorAt(1, QColor(c2))
+        grad.setColorAt(0.7, QColor(c2))
+        grad.setColorAt(1, QColor(c3))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(grad))
         painter.drawEllipse(cx - r, cy - r, r * 2, r * 2)
 
-        # Inner highlight
-        hi = QColor(255, 255, 255, 25)
-        painter.setBrush(QBrush(hi))
-        painter.drawEllipse(cx - r // 2, cy - r // 2, r, r // 2)
+        # Draw inner highlight (glass reflection)
+        hi_path = QPainterPath()
+        hi_path.addEllipse(cx - r + 10, cy - r + 5, r * 2 - 20, r - 10)
+        hi_grad = QLinearGradient(0, cy - r, 0, cy)
+        hi_grad.setColorAt(0, QColor(255, 255, 255, 60))
+        hi_grad.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.setBrush(QBrush(hi_grad))
+        painter.drawPath(hi_path)
 
 
-# ─── Transcript bubble ────────────────────────────────────────────────────────
+# ─── Modern Transcript bubble ────────────────────────────────────────────────
 class BubbleWidget(QFrame):
     def __init__(self, role: str, text: str, parent=None):
         super().__init__(parent)
@@ -152,193 +157,213 @@ class BubbleWidget(QFrame):
 
         lbl = QLabel(text)
         lbl.setWordWrap(True)
-        lbl.setFont(QFont("Courier New", 11))
+        lbl.setFont(QFont("Segoe UI", 11))
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(15, 10, 15, 10)
 
         if is_sys:
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl.setStyleSheet("color: #555577; font-style: italic;")
+            lbl.setStyleSheet("color: #777799; font-style: italic;")
             layout.addWidget(lbl)
         elif is_user:
             layout.addStretch()
             lbl.setStyleSheet(
-                "background: #0f3460; color: #e0e0ff; border-radius: 12px;"
-                "padding: 8px 14px;"
+                "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #005c97, stop:1 #363795);"
+                "color: white; border-radius: 14px; padding: 10px 16px;"
             )
             layout.addWidget(lbl)
-        else:  # jarvis
+        else:
             lbl.setStyleSheet(
-                "background: #1a1a2e; color: #00b4d8; border-radius: 12px;"
-                "padding: 8px 14px; border: 1px solid #0f3460;"
+                "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1e1e2f, stop:1 #2a2a40);"
+                "color: #00f2fe; border-radius: 14px; padding: 10px 16px; border: 1px solid #3a3a5a;"
             )
             layout.addWidget(lbl)
             layout.addStretch()
 
 
-# ─── Main window ─────────────────────────────────────────────────────────────
+# ─── Custom Frameless Main Window ─────────────────────────────────────────────
 class JarvisWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("J.A.R.V.I.S")
-        self.setMinimumSize(520, 720)
+        self.setMinimumSize(480, 750)
+        
+        # Premium Frameless & Transparent settings
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
         self._worker = None
+        self._drag_pos = None
+
         self._build_ui()
         self._apply_styles()
 
-    # ── Build UI ──────────────────────────────────────────────────────────────
+        # Auto start immediately
+        QTimer.singleShot(500, self._start)
+
     def _build_ui(self):
-        root = QWidget()
-        self.setCentralWidget(root)
-        root_layout = QVBoxLayout(root)
-        root_layout.setContentsMargins(0, 0, 0, 0)
+        # We need a central widget that will draw the rounded background
+        self.root = QWidget()
+        self.root.setObjectName("rootWidget")
+        self.setCentralWidget(self.root)
+        
+        root_layout = QVBoxLayout(self.root)
+        root_layout.setContentsMargins(15, 15, 15, 15) # Leave space for drop shadow
         root_layout.setSpacing(0)
 
-        # ── Header ────────────────────────────────────────────────────────────
+        # Drop shadow for the whole window
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(20)
+        shadow.setColor(QColor(0, 0, 0, 150))
+        shadow.setOffset(0, 5)
+        self.root.setGraphicsEffect(shadow)
+
+        # Custom header (draggable)
         header = QWidget()
-        header.setObjectName("header")
-        header.setFixedHeight(64)
+        header.setFixedHeight(50)
         h_lay = QHBoxLayout(header)
-        h_lay.setContentsMargins(20, 0, 20, 0)
-        title = QLabel("J·A·R·V·I·S")
-        title.setFont(QFont("Courier New", 18, QFont.Weight.Bold))
-        title.setObjectName("title")
-        subtitle = QLabel("Voice Assistant")
-        subtitle.setObjectName("subtitle")
-        subtitle.setFont(QFont("Courier New", 10))
+        h_lay.setContentsMargins(20, 0, 15, 0)
+        
+        title = QLabel("J.A.R.V.I.S")
+        title.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
+        title.setStyleSheet("color: #00f2fe; letter-spacing: 2px;")
+        
+        # Minimalist Close Button
+        self.btn_close = QPushButton("✕")
+        self.btn_close.setFixedSize(30, 30)
+        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close.setObjectName("btnClose")
+        self.btn_close.clicked.connect(self.close)
+
         h_lay.addWidget(title)
         h_lay.addStretch()
-        h_lay.addWidget(subtitle)
+        h_lay.addWidget(self.btn_close)
 
-        # ── Orb area ──────────────────────────────────────────────────────────
+        # Orb area
         orb_area = QWidget()
-        orb_area.setObjectName("orbArea")
         orb_lay = QVBoxLayout(orb_area)
         orb_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        orb_lay.setContentsMargins(0, 24, 0, 8)
+        orb_lay.setContentsMargins(0, 20, 0, 10)
         self._orb = OrbWidget()
         orb_lay.addWidget(self._orb, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        self._status_lbl = QLabel("OFFLINE")
+        self._status_lbl = QLabel("INITIALIZING...")
         self._status_lbl.setObjectName("statusLbl")
         self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._status_lbl.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
+        self._status_lbl.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         orb_lay.addWidget(self._status_lbl)
 
-        # ── Transcript ────────────────────────────────────────────────────────
+        # Transcript area
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setObjectName("transcript")
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self._transcript_container = QWidget()
-        self._transcript_layout    = QVBoxLayout(self._transcript_container)
+        self._transcript_container.setStyleSheet("background: transparent;")
+        self._transcript_layout = QVBoxLayout(self._transcript_container)
         self._transcript_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self._transcript_layout.setSpacing(6)
-        self._transcript_layout.setContentsMargins(12, 12, 12, 12)
+        self._transcript_layout.setSpacing(8)
+        self._transcript_layout.setContentsMargins(10, 10, 10, 10)
         self._scroll.setWidget(self._transcript_container)
+        
+        # Clear Button (Optional subtle control)
+        ctrl_area = QWidget()
+        ctrl_area.setFixedHeight(40)
+        c_lay = QHBoxLayout(ctrl_area)
+        c_lay.setContentsMargins(0, 0, 10, 0)
+        self.btn_clear = QPushButton("Clear Chat")
+        self.btn_clear.setObjectName("btnClear")
+        self.btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_clear.clicked.connect(self._clear_transcript)
+        c_lay.addStretch()
+        c_lay.addWidget(self.btn_clear)
 
-        # ── Controls ──────────────────────────────────────────────────────────
-        ctrl = QWidget()
-        ctrl.setObjectName("controls")
-        ctrl.setFixedHeight(80)
-        c_lay = QHBoxLayout(ctrl)
-        c_lay.setContentsMargins(20, 0, 20, 0)
-        c_lay.setSpacing(14)
-
-        self._btn_start = QPushButton("▶  START")
-        self._btn_stop  = QPushButton("■  STOP")
-        self._btn_clear = QPushButton("✕  CLEAR")
-
-        for btn in (self._btn_start, self._btn_stop, self._btn_clear):
-            btn.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
-            btn.setFixedHeight(42)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self._btn_stop.setEnabled(False)
-        self._btn_start.setObjectName("btnStart")
-        self._btn_stop.setObjectName("btnStop")
-        self._btn_clear.setObjectName("btnClear")
-
-        c_lay.addWidget(self._btn_start)
-        c_lay.addWidget(self._btn_stop)
-        c_lay.addWidget(self._btn_clear)
-
-        # ── Assemble ──────────────────────────────────────────────────────────
+        # Assemble
         root_layout.addWidget(header)
         root_layout.addWidget(orb_area)
         root_layout.addWidget(self._scroll, stretch=1)
-        root_layout.addWidget(ctrl)
+        root_layout.addWidget(ctrl_area)
 
-        # ── Connect ───────────────────────────────────────────────────────────
-        self._btn_start.clicked.connect(self._start)
-        self._btn_stop.clicked.connect(self._stop)
-        self._btn_clear.clicked.connect(self._clear_transcript)
+    def paintEvent(self, event):
+        # Draw the sleek dark glass background for the frameless window
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        
+        path = QPainterPath()
+        # Draw background inside the margins (due to drop shadow)
+        rect = QRectF(self.rect().adjusted(10, 10, -10, -10))
+        path.addRoundedRect(rect, 20, 20)
+        
+        grad = QLinearGradient(0, 0, 0, self.height())
+        grad.setColorAt(0, QColor("#11111a"))
+        grad.setColorAt(1, QColor("#09090e"))
+        
+        painter.fillPath(path, grad)
+        
+        # Subtle border
+        painter.setPen(QPen(QColor("#2a2a3a"), 1))
+        painter.drawPath(path)
 
-    # ── Styles ────────────────────────────────────────────────────────────────
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() == Qt.MouseButton.LeftButton and self._drag_pos:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+            event.accept()
+
     def _apply_styles(self):
         self.setStyleSheet("""
-            QMainWindow, QWidget {
-                background: #0d0d1a;
-                color: #c8c8e8;
+            #rootWidget {
+                background: transparent;
             }
-            #header {
-                background: #0a0a14;
-                border-bottom: 1px solid #1a1a3a;
+            #statusLbl {
+                color: #8888aa;
+                letter-spacing: 3px;
+                margin-top: 10px;
             }
-            #title   { color: #00b4d8; letter-spacing: 4px; }
-            #subtitle{ color: #444466; }
-            #orbArea { background: #0d0d1a; }
-            #statusLbl { color: #444466; letter-spacing: 3px; margin-top: 6px; }
             #transcript {
-                background: #0a0a14;
+                background: transparent;
                 border: none;
-                border-top: 1px solid #1a1a3a;
-                border-bottom: 1px solid #1a1a3a;
+                border-top: 1px solid #1a1a2a;
             }
-            #transcript QScrollBar:vertical {
-                background: #0d0d1a; width: 6px; border: none;
+            #btnClose {
+                background: transparent;
+                color: #555577;
+                border: none;
+                font-weight: bold;
+                font-size: 14px;
             }
-            #transcript QScrollBar::handle:vertical {
-                background: #1a1a3a; border-radius: 3px;
+            #btnClose:hover {
+                color: #ff4c4c;
             }
-            #controls { background: #0a0a14; }
-            #btnStart {
-                background: #0f3460; color: #00b4d8;
-                border: 1px solid #00b4d8; border-radius: 8px;
-            }
-            #btnStart:hover  { background: #00b4d8; color: #0a0a14; }
-            #btnStart:disabled { background: #0a0a14; color: #333355; border-color: #333355; }
-            #btnStop {
-                background: #2a0a14; color: #d62828;
-                border: 1px solid #d62828; border-radius: 8px;
-            }
-            #btnStop:hover   { background: #d62828; color: #0a0a14; }
-            #btnStop:disabled{ background: #0a0a14; color: #333355; border-color: #333355; }
             #btnClear {
-                background: #1a1a2e; color: #555577;
-                border: 1px solid #333355; border-radius: 8px;
+                background: transparent;
+                color: #555577;
+                border: none;
+                font-size: 11px;
             }
-            #btnClear:hover  { background: #333355; color: #c8c8e8; }
+            #btnClear:hover {
+                color: #00f2fe;
+            }
         """)
 
-    # ── Slots ─────────────────────────────────────────────────────────────────
     def _start(self):
-        self._btn_start.setEnabled(False)
-        self._btn_stop.setEnabled(True)
-        self._status_lbl.setText("WAITING FOR WAKE WORD")
-
+        self._status_lbl.setText("WAKING UP...")
         self._worker = AssistantWorker()
         self._worker.status_changed.connect(self._on_status)
         self._worker.transcript_ready.connect(self._on_transcript)
-        self._worker.finished.connect(self._on_finished)
         self._worker.start()
 
     def _stop(self):
         if self._worker:
             self._worker.stop()
-        self._btn_stop.setEnabled(False)
+            self._worker.wait()
 
     def _clear_transcript(self):
         while self._transcript_layout.count():
@@ -349,10 +374,10 @@ class JarvisWindow(QMainWindow):
     def _on_status(self, state: str):
         labels = {
             "idle":      "OFFLINE",
-            "wake":      "WAITING FOR WAKE WORD",
-            "listening": "LISTENING…",
-            "thinking":  "THINKING…",
-            "speaking":  "SPEAKING…",
+            "wake":      "WAITING FOR 'HELLO'",
+            "listening": "LISTENING...",
+            "thinking":  "THINKING...",
+            "speaking":  "SPEAKING...",
         }
         self._status_lbl.setText(labels.get(state, state.upper()))
         self._orb.set_state(state)
@@ -360,38 +385,20 @@ class JarvisWindow(QMainWindow):
     def _on_transcript(self, role: str, text: str):
         bubble = BubbleWidget(role, text)
         self._transcript_layout.addWidget(bubble)
-        # Auto-scroll to bottom
+        # Auto-scroll
         QTimer.singleShot(50, lambda: self._scroll.verticalScrollBar().setValue(
             self._scroll.verticalScrollBar().maximum()
         ))
-
-    def _on_finished(self):
-        self._btn_start.setEnabled(True)
-        self._btn_stop.setEnabled(False)
-        self._status_lbl.setText("OFFLINE")
-        self._orb.set_state("idle")
 
     def closeEvent(self, event):
         self._stop()
         event.accept()
 
 
-# ─── Entry point ─────────────────────────────────────────────────────────────
+# ─── Entry point (Called from main.py) ───────────────────────────────────────
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-
-    # Dark palette base so native widgets don't flash white
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window,        QColor("#0d0d1a"))
-    palette.setColor(QPalette.ColorRole.WindowText,    QColor("#c8c8e8"))
-    palette.setColor(QPalette.ColorRole.Base,          QColor("#0a0a14"))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#0f0f20"))
-    palette.setColor(QPalette.ColorRole.Text,          QColor("#c8c8e8"))
-    palette.setColor(QPalette.ColorRole.Button,        QColor("#0f3460"))
-    palette.setColor(QPalette.ColorRole.ButtonText,    QColor("#c8c8e8"))
-    app.setPalette(palette)
-
     win = JarvisWindow()
     win.show()
     sys.exit(app.exec())
